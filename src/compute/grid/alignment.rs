@@ -425,7 +425,7 @@ pub(super) fn align_and_position_item(
         bubbled_candidates.append(&mut item_candidates);
     }
 
-    tree.set_unrounded_layout(
+    tree.set_allocated_layout(
         node,
         &Layout {
             order,
@@ -438,6 +438,7 @@ pub(super) fn align_and_position_item(
             border,
             margin: resolved_margin,
         },
+        containing_block_size.map(Some),
     );
 
     #[cfg(feature = "content_size")]

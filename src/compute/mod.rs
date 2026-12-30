@@ -320,7 +320,7 @@ fn compute_in_flow_root_layout(
         // TODO: support auto margins for root node?
         margin,
     };
-    tree.set_unrounded_layout(root, &layout);
+    tree.set_allocated_layout(root, &layout, inputs.parent_size);
 
     (layout, output.oof_candidates.take())
 }

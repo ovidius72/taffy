@@ -7,7 +7,7 @@ use crate::geometry::{AbstractAxis, Line, Size};
 use crate::style::CalcHandle;
 use crate::style::{AlignContent, AlignContentKeyword, AvailableSpace};
 use crate::style_helpers::TaffyMinContent;
-use crate::tree::{LayoutPartialTree, LayoutPartialTreeExt, SizingMode};
+use crate::tree::{LayoutInput, LayoutPartialTree, LayoutPartialTreeExt, RequestedAxis, RunMode, SizingMode};
 use crate::util::sys::{Vec, f32_max, f32_min};
 use crate::util::{FrontBackVecBuilder, MaybeMath, ResolveOrZero};
 
@@ -501,13 +501,18 @@ fn resolve_item_baselines(
                 continue;
             }
 
-            let measured_size_and_baselines = tree.perform_child_layout(
+            let measured_size_and_baselines = tree.measure_child_baselines(
                 item.node,
-                Size::NONE,
-                inner_node_size,
-                Size::MIN_CONTENT,
-                SizingMode::InherentSize,
-                Line::FALSE,
+                LayoutInput {
+                    known_dimensions: Size::NONE,
+                    known_dimensions_are_definite: Size { width: true, height: true },
+                    parent_size: inner_node_size,
+                    available_space: Size::MIN_CONTENT,
+                    sizing_mode: SizingMode::InherentSize,
+                    run_mode: RunMode::PerformLayout,
+                    axis: RequestedAxis::Both,
+                    vertical_margins_are_collapsible: Line::FALSE,
+                },
             );
 
             let height = measured_size_and_baselines.size.height;

@@ -827,7 +827,7 @@ fn compute_inner(
     // Commit deferred child layouts to the tree.
     for item in items.iter() {
         if let Some(layout) = item.final_layout.as_ref() {
-            tree.set_unrounded_layout(item.node_id, layout);
+            tree.set_allocated_layout(item.node_id, layout, container_content_box_size);
         }
     }
 

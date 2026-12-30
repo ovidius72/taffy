@@ -205,8 +205,18 @@ pub trait LayoutPartialTree: TraversePartialTree {
     /// Set the node's unrounded layout
     fn set_unrounded_layout(&mut self, node_id: NodeId, layout: &Layout);
 
+    /// Store a node's final unrounded layout and the basis used to allocate it.
+    fn set_allocated_layout(&mut self, node_id: NodeId, layout: &Layout, _basis: Size<Option<f32>>) {
+        self.set_unrounded_layout(node_id, layout);
+    }
+
     /// Compute the specified node's size or full layout given the specified constraints
     fn compute_child_layout(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput;
+
+    /// Compute a full layout to obtain baselines before the parent allocates the item.
+    fn measure_child_baselines(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
+        self.compute_child_layout(node_id, inputs)
+    }
 }
 
 /// Extends [`LayoutPartialTree`] with the operations needed by the out-of-flow positioning pass

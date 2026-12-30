@@ -284,6 +284,145 @@ mod taffy_tree_calc {
             .unwrap();
         t.compute_layout(root, Size::MAX_CONTENT).unwrap();
         assert_eq!(rect(&t, child)[3], 5.0);
+        assert_eq!(t.allocation_percentage_basis(child).height, Some(100.0));
+    }
+
+    #[test]
+    fn allocation_basis_changes_even_when_the_child_height_does_not() {
+        let mut t: TaffyTree = TaffyTree::new();
+        let child = t.new_leaf(Style { flex_shrink: 0.0, ..sized(length(20.0), length(100.0)) }).unwrap();
+        let root = t.new_with_children(Style::default(), &[child]).unwrap();
+        for basis in [Some(400.0), Some(800.0), Some(400.0), Some(0.0), None] {
+            t.set_style(
+                root,
+                Style { flex_direction: FlexDirection::Column, ..sized(length(100.0), basis.map_or(auto(), length)) },
+            )
+            .unwrap();
+            for _ in 0..2 {
+                t.compute_layout(root, Size::MAX_CONTENT).unwrap();
+                assert_eq!(t.allocation_percentage_basis(child).height, basis);
+                assert_eq!(t.layout(child).unwrap().size.height, 100.0);
+            }
+        }
+        t.set_style(root, Style { display: Display::None, ..Style::default() }).unwrap();
+        t.compute_layout(root, Size::MAX_CONTENT).unwrap();
+        assert_eq!(t.allocation_percentage_basis(child), Size::NONE);
+    }
+
+    #[test]
+    fn nested_flex_baselines_reuse_measurements_without_publishing_them() {
+        let depth = 12;
+        let mut t: TaffyTree = TaffyTree::new();
+        let leaf = t.new_leaf(sized(length(100.0), length(20.0))).unwrap();
+        let mut root = leaf;
+        for _ in 0..depth {
+            let sibling = t.new_leaf(sized(length(0.0), length(20.0))).unwrap();
+            root = t
+                .new_with_children(
+                    Style { align_items: AlignItems::BASELINE, ..sized(length(100.0), length(20.0)) },
+                    &[root, sibling],
+                )
+                .unwrap();
+        }
+
+        for dirty in [false, true] {
+            if dirty {
+                t.mark_dirty(leaf).unwrap();
+            }
+            let mut measures = 0;
+            t.compute_layout_with_measure_and_calc(root, Size::MAX_CONTENT, |input, _, _, style, calc| {
+                measures += 1;
+                compute_leaf_layout_with_calc(
+                    input,
+                    style,
+                    |handle, basis| calc.resolve_max_size(handle, basis),
+                    |_, _| Size::ZERO,
+                )
+            })
+            .unwrap();
+            assert!(measures <= 4 * (depth + 1), "{measures} measurements at depth {depth}, dirty leaf: {dirty}");
+            assert_eq!(t.allocation_percentage_basis(leaf).width, Some(100.0));
+        }
+    }
+
+    #[cfg(feature = "grid")]
+    #[test]
+    fn a_baseline_probe_does_not_replace_the_cached_grid_allocation_basis() {
+        let mut t: TaffyTree = TaffyTree::new();
+        let baseline = Style { align_self: Some(AlignSelf::BASELINE), ..Style::default() };
+        let nested = t.new_leaf(Style::default()).unwrap();
+        let absolute = t.new_leaf(Style { position: Position::Absolute, ..Style::default() }).unwrap();
+        let first = t
+            .new_with_children(
+                Style {
+                    display: Display::Grid,
+                    position: Position::Relative,
+                    grid_template_columns: vec![fr(1.0)],
+                    ..baseline.clone()
+                },
+                &[nested, absolute],
+            )
+            .unwrap();
+        let second = t.new_leaf(baseline).unwrap();
+        let grid = t
+            .new_with_children(
+                Style {
+                    display: Display::Grid,
+                    grid_template_columns: vec![length(50.5), length(49.5)],
+                    grid_template_rows: vec![length(100.5)],
+                    flex_grow: 1.0,
+                    ..Style::default()
+                },
+                &[first, second],
+            )
+            .unwrap();
+        let root = t.new_with_children(Style::default(), &[grid]).unwrap();
+        for direction in [FlexDirection::Column, FlexDirection::Row, FlexDirection::Row] {
+            t.set_style(
+                root,
+                Style {
+                    flex_direction: direction,
+                    align_items: AlignItems::STRETCH,
+                    ..sized(length(300.0), length(100.5))
+                },
+            )
+            .unwrap();
+            t.compute_layout(root, Size::MAX_CONTENT).unwrap();
+            assert_eq!(t.allocation_percentage_basis(first).width, Some(50.5), "{direction:?}");
+            assert_eq!(t.allocation_percentage_basis(nested).width, Some(50.5), "{direction:?}");
+            assert_eq!(t.allocation_percentage_basis(second).width, Some(49.5), "{direction:?}");
+            assert_eq!(t.allocation_percentage_basis(absolute).width, Some(50.5), "{direction:?}");
+            assert!(t.hoisted_children(first).unwrap().contains(&absolute), "{direction:?}");
+            let taffy::tree::DetailedLayoutInfo::Grid(info) = t.detailed_layout_info(first) else {
+                panic!("expected details of the nested Grid");
+            };
+            assert_eq!(info.grid_template_columns(1.0), "50.5px", "{direction:?}");
+        }
+    }
+
+    #[cfg(feature = "block_layout")]
+    #[test]
+    fn block_reports_the_basis_used_before_adjusting_percentage_padding() {
+        let mut t: TaffyTree = TaffyTree::new();
+        let child = t.new_leaf(sized(percent(0.5), percent(0.5))).unwrap();
+        let root = t
+            .new_with_children(
+                Style {
+                    display: Display::Block,
+                    padding: taffy::Rect {
+                        left: percent(0.1),
+                        right: length(0.0),
+                        top: percent(0.1),
+                        bottom: length(0.0),
+                    },
+                    ..sized(length(200.0), length(200.0))
+                },
+                &[child],
+            )
+            .unwrap();
+        t.compute_layout(root, Size::MAX_CONTENT).unwrap();
+        assert_eq!(t.layout(child).unwrap().size, Size { width: 100.0, height: 100.0 });
+        assert_eq!(t.allocation_percentage_basis(child), Size { width: Some(200.0), height: Some(200.0) });
     }
 
     #[test]

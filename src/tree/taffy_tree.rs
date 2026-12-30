@@ -38,7 +38,7 @@ use crate::{LayoutGridContainer, compute::compute_grid_layout};
 
 #[cfg(feature = "grid")]
 use crate::compute::grid::DetailedGridInfo;
-use crate::tree::layout::DetailedLayoutInfo;
+use crate::tree::{cache::ProvisionalLayout, layout::DetailedLayoutInfo};
 
 /// The error Taffy generates on invalid operations
 pub type TaffyResult<T> = Result<T, TaffyError>;
@@ -120,6 +120,9 @@ struct NodeData {
     /// The cached results of the layout computation
     pub(crate) cache: Cache,
 
+    /// The containing size supplied to the last full layout of this node.
+    allocation_percentage_basis: Size<Option<f32>>,
+
     /// The computation result from layout algorithm
     pub(crate) detailed_layout_info: DetailedLayoutInfo,
 }
@@ -131,6 +134,7 @@ impl NodeData {
         Self {
             style,
             cache: Cache::new(),
+            allocation_percentage_basis: Size::NONE,
             unrounded_layout: Layout::new(),
             final_layout: Layout::new(),
             has_context: false,
@@ -320,6 +324,10 @@ where
     pub(crate) taffy: &'t mut TaffyTree<NodeContext>,
     /// The context provided for passing to measure functions if layout is run over this struct
     pub(crate) measure_function: MeasureFunction,
+    /// A size or baseline probe must not replace the retained allocation.
+    measuring: bool,
+    /// Full measurement results can be reused by other probes in this pass.
+    provisional_layouts: SecondaryMap<DefaultKey, ProvisionalLayout>,
 }
 
 impl<NodeContext, MeasureFunction> TaffyView<'_, NodeContext, MeasureFunction>
@@ -342,7 +350,9 @@ where
             // `round_layout` reaches out-of-flow boxes only through their containing block's
             // hoisted child list, and a box inside a hidden subtree is in no such list. Write the
             // final layout here so that it does not keep the layout from an earlier visible pass.
-            self.taffy.nodes[node_id.into()].final_layout = Layout::with_order(0);
+            if !self.measuring {
+                self.taffy.nodes[node_id.into()].final_layout = Layout::with_order(0);
+            }
             return compute_hidden_layout(self, node_id);
         }
 
@@ -351,7 +361,9 @@ where
         //   - Else call the passed closure (below) to compute the result
         //
         // If there was no cache match and a new result needs to be computed then that result will be added to the cache
-        compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
+        let was_measuring = self.measuring;
+        self.measuring |= inputs.run_mode == RunMode::ComputeSize;
+        let output = compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             let display_mode = tree.taffy.nodes[node_id.into()].style.display;
             let has_children = tree.child_count(node_id) > 0;
 
@@ -385,14 +397,16 @@ where
             // Lay out any out-of-flow candidates for which this node is the containing block.
             // The rest bubble up via `output.oof_candidates`. This runs inside the cache-miss
             // closure so that cached outputs already contain the processed candidate list.
-            // Only full layout passes run it: measure passes must not write hoisted box layouts
-            // (which would not be rewritten if the final layout pass is a cache hit).
-            if inputs.run_mode == RunMode::PerformLayout {
+            // Probes only need in-flow dimensions and baselines. Their Grid tracks are
+            // provisional and must not position boxes or replace retained hoist lists.
+            if inputs.run_mode == RunMode::PerformLayout && !tree.measuring {
                 compute_oof_layout(tree, node_id, &mut output);
             }
 
             output
-        })
+        });
+        self.measuring = was_measuring;
+        output
     }
 }
 
@@ -447,7 +461,15 @@ where
 
     #[inline(always)]
     fn set_unrounded_layout(&mut self, node_id: NodeId, layout: &Layout) {
-        self.taffy.nodes[node_id.into()].unrounded_layout = *layout;
+        self.set_allocated_layout(node_id, layout, Size::NONE);
+    }
+
+    fn set_allocated_layout(&mut self, node_id: NodeId, layout: &Layout, basis: Size<Option<f32>>) {
+        if !self.measuring {
+            let node = &mut self.taffy.nodes[node_id.into()];
+            node.unrounded_layout = *layout;
+            node.allocation_percentage_basis = if node.style.display == Display::None { Size::NONE } else { basis };
+        }
     }
 
     #[inline(always)]
@@ -475,6 +497,13 @@ where
             #[cfg(feature = "block_layout")]
             None,
         )
+    }
+
+    fn measure_child_baselines(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
+        let was_measuring = core::mem::replace(&mut self.measuring, true);
+        let output = LayoutPartialTree::compute_child_layout(self, node_id, inputs);
+        self.measuring = was_measuring;
+        output
     }
 }
 
@@ -513,15 +542,28 @@ where
     MeasureFunction: FnMut(LayoutInput, NodeId, Option<&mut NodeContext>, &Style, CalcResolver<'_>) -> LayoutOutput,
 {
     fn cache_get(&self, node_id: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
-        self.taffy.nodes[node_id.into()].cache.get(input)
+        let key = node_id.into();
+        if self.measuring && input.run_mode == RunMode::PerformLayout {
+            if let Some(output) = self.provisional_layouts.get(key).and_then(|entry| entry.get(input)) {
+                return Some(output);
+            }
+        }
+        self.taffy.nodes[key].cache.get(input)
     }
 
     fn cache_store(&mut self, node_id: NodeId, input: &LayoutInput, layout_output: LayoutOutput) {
-        self.taffy.nodes[node_id.into()].cache.store(input, layout_output)
+        let key = node_id.into();
+        if self.measuring && input.run_mode == RunMode::PerformLayout {
+            self.provisional_layouts.insert(key, ProvisionalLayout::new(input, layout_output));
+        } else {
+            self.taffy.nodes[key].cache.store(input, layout_output);
+        }
     }
 
     fn cache_clear(&mut self, node_id: NodeId) {
-        self.taffy.nodes[node_id.into()].cache.clear();
+        if !self.measuring {
+            self.taffy.nodes[node_id.into()].cache.clear();
+        }
     }
 }
 
@@ -611,7 +653,10 @@ where
 
     #[inline(always)]
     fn set_detailed_grid_info(&mut self, node_id: NodeId, detailed_grid_info: DetailedGridInfo) {
-        self.taffy.nodes[node_id.into()].detailed_layout_info = DetailedLayoutInfo::Grid(Box::new(detailed_grid_info));
+        if !self.measuring {
+            self.taffy.nodes[node_id.into()].detailed_layout_info =
+                DetailedLayoutInfo::Grid(Box::new(detailed_grid_info));
+        }
     }
 }
 
@@ -1034,6 +1079,17 @@ impl<NodeContext> TaffyTree<NodeContext> {
         &self.nodes[node.into()].unrounded_layout
     }
 
+    /// Returns the unrounded percentage basis of the node's last allocation.
+    ///
+    /// This is the basis for percentages when the parent determines the node's size. For a grid item
+    /// it is the resolved grid area, which can differ from both the grid container and the
+    /// item's own size. `None` denotes an indefinite axis. Both axes are `None` for a new
+    /// node or a node laid out as hidden.
+    #[inline]
+    pub fn allocation_percentage_basis(&self, node: NodeId) -> Size<Option<f32>> {
+        self.nodes[node.into()].allocation_percentage_basis
+    }
+
     /// Get the "detailed layout info" for a node.
     ///
     /// Currently this is only implemented for CSS Grid containers where it contains
@@ -1102,7 +1158,8 @@ impl<NodeContext> TaffyTree<NodeContext> {
         MeasureFunction: FnMut(LayoutInput, NodeId, Option<&mut NodeContext>, &Style, CalcResolver<'_>) -> LayoutOutput,
     {
         let use_rounding = self.config.use_rounding;
-        let mut taffy_view = TaffyView { taffy: self, measure_function };
+        let mut taffy_view =
+            TaffyView { taffy: self, measure_function, measuring: false, provisional_layouts: SecondaryMap::default() };
         compute_root_layout(&mut taffy_view, node_id, available_space);
         if use_rounding {
             round_layout(&mut taffy_view, node_id);
@@ -1133,6 +1190,8 @@ impl<NodeContext> TaffyTree<NodeContext> {
     pub(crate) fn as_layout_tree(&mut self) -> impl LayoutPartialTree + CacheTree + '_ {
         TaffyView {
             taffy: self,
+            measuring: false,
+            provisional_layouts: SecondaryMap::default(),
             measure_function: |inputs, _, _, style, calc: CalcResolver<'_>| {
                 compute_leaf_layout_with_calc(
                     inputs,

@@ -1,9 +1,9 @@
 //! A cache for storing the results of layout computation
 
-use crate::RequestedAxis;
 use crate::geometry::Size;
 use crate::style::AvailableSpace;
 use crate::tree::{CollapsibleMarginSet, LayoutInput, LayoutOutput, RunMode, SizingMode};
+use crate::RequestedAxis;
 use core::sync::atomic::{AtomicU16, Ordering};
 
 /// The number of cache entries for each node in the tree
@@ -199,6 +199,29 @@ pub(crate) struct CacheEntry<T> {
     key: CacheKey,
     /// The cached size and baselines of the item
     content: T,
+}
+
+/// One full measurement result, kept apart from the cache entry that implies a committed layout.
+#[cfg(feature = "taffy_tree")]
+pub(super) struct ProvisionalLayout {
+    /// Sizing mode and margin collapsibility for this probe.
+    mode: CacheMode,
+    /// The remaining layout constraints and the result they produced.
+    entry: CacheEntry<LayoutOutput>,
+}
+
+#[cfg(feature = "taffy_tree")]
+impl ProvisionalLayout {
+    /// Save a measurement without occupying the final layout entry.
+    pub(super) fn new(input: &LayoutInput, content: LayoutOutput) -> Self {
+        Self { mode: CacheMode::from(input), entry: CacheEntry { key: CacheKey::from(input), content } }
+    }
+
+    /// Reuse a measurement only when all of its layout constraints match.
+    pub(super) fn get(&self, input: &LayoutInput) -> Option<LayoutOutput> {
+        (self.mode == CacheMode::from(input) && self.entry.key == CacheKey::from(input))
+            .then(|| self.entry.content.clone())
+    }
 }
 
 /// A cache for caching the results of a sizing a Grid Item or Flexbox Item

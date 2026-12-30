@@ -753,7 +753,7 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
         border,
         margin: resolved_margin,
     };
-    tree.set_unrounded_layout(candidate.node, &layout);
+    tree.set_allocated_layout(candidate.node, &layout, layout_input.parent_size);
 
     OofBoxLayout {
         layout,

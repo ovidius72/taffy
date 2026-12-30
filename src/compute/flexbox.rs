@@ -2106,7 +2106,7 @@ fn calculate_children_base_lines(
                 continue;
             }
 
-            let measured_size_and_baselines = tree.compute_child_layout(
+            let measured_size_and_baselines = tree.measure_child_baselines(
                 child.node,
                 LayoutInput {
                     run_mode: RunMode::PerformLayout,
@@ -2663,7 +2663,7 @@ fn calculate_flex_item(
         height: if item.overflow.x == Overflow::Scroll { item.scrollbar_width } else { 0.0 },
     };
 
-    tree.set_unrounded_layout(
+    tree.set_allocated_layout(
         item.node,
         &Layout {
             order: item.order,
@@ -2676,6 +2676,7 @@ fn calculate_flex_item(
             border: item.border,
             margin: item.margin,
         },
+        constants.definite_inner_size(),
     );
 
     // Keep out-of-flow candidates from the item's subtree, translating anchors from
